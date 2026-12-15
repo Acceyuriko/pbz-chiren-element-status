@@ -1,5 +1,5 @@
 "use strict";
-// ChiRen / BaiYing. Only player-side buffs change combat. Enemy state is sampled for diagnostics.
+// Main weapons. Only player-side buffs change combat. Enemy state is sampled for diagnostics.
 const UE = require("ue"), puerts = require("puerts");
 const KSL = UE.KismetSystemLibrary;
 const gameInstance = puerts.argv && puerts.argv.getByName ? puerts.argv.getByName("GameInstance") : undefined;
@@ -26,10 +26,46 @@ const CHIREN_FIRE = "/PBZCombatAsset/ActorData/Players/Hun/Abilities/ChiRen/GE_C
 // the duration the game fills in itself is 15 s; this one is about 115 days, so the fire lasts while the blade is in hand
 const SBC_FIRE = "SetByCaller.MainWeapon.ChiRen.FireStateDuration", LONG_SECONDS = 1e7;
 
-const N = { ElementStatus: "On", Frost: "On", Electrified: "On", Chaos: "On", Fire: "On" };
+// Stable setting IDs group variants that share a main weapon name.
+const mainWeapons = [
+    ["WoodenSword", "木制黑伤", "木製黑傷", "WOODEN SANGUINE", "WoodenSword", "WoodenSword,Young_WoodenSword"],
+    ["Tang", "黑伤", "黑傷", "SANGUINE", "TangBlade.Default", "TangBlade,TangBlade_HorseCartCombat"],
+    ["IronBlade", "残钢刃", "殘鋼刃", "JAGGED STEEL", "Iron", "IronBlade"],
+    ["Double", "黑伤双刃", "黑傷雙刃", "SANGUINE TWIN", "DoubleBlade.Default", "DoubleBlade_R,DoubleBlade_L"],
+    ["Long", "长形黑伤", "長形黑傷", "SANGUINE REACH", "LongBlade.Default", "Long"],
+    ["GuiTouBlade", "红妆鬼斩", "紅妝鬼斬", "SCARLET WRAITHBLADE", "GuiTouBlade", "GuiTouBlade"],
+    ["ChiZheCanJian", "痴者残剑", "痴者殘劍", "THE FANATIC'S BROKEN BLADE", "ChiZheCanJian", "ChiZheCanJian"],
+    ["ZhanMaBlade", "亡命斩马刀", "亡命斬馬刀", "OUTLAW WARBLADE", "ZhanMaBlade", "ZhanMaBlade"],
+    ["SnakeDual", "白蟒赤练", "白蟒赤練", "WHITE SERPENT & CRIMSON VIPER", "SnakeDual.CurrentHanded", "SnakeDual_Long,SnakeDual_Short"],
+    ["RenOuQingTongJian", "天玄青铜剑", "天玄青銅劍", "TIANXUAN BRONZE SWORD", "BronzeSword", "BP_Weapon_BronzeSword_C"],
+    ["PoJun", "破军", "破軍", "ARMYBREAKER", "PoJun", "PoJun"],
+    ["SlitheringSword", "灵蛇软剑", "靈蛇軟劍", "SOFT SNAKE SWORD", "SlitheringSword", "SlitheringSword"],
+    ["BaiShanShuangJian", "白山风雷剑", "白山風雷劍", "BAISHAN STORMSWORDS", "BaiShanFengLeiJian", "BP_WeaponActor_FengLeiJian_R_Wind_C,BP_WeaponActor_FengLeiJian_L_Thunder_C"],
+    ["HorizontalBlade", "荡寇凶刃", "蕩寇凶刃", "JUGGERNAUT", "Horizontal", "Horizontal"],
+    ["ChiRen", "炽刃", "熾刃", "BLAZING EDGE", "LongBlade.ChiRen", "ChiRen"],
+    ["YuuBlade", "妖锯", "妖鋸", "FIEND SAWS", "DoubleBlade.YuuBlade", "YuuBlade_R,YuuBlade_L"],
+    ["Jigsaw", "断肢锯", "斷肢鋸", "BONESAW", "Jigsaw", "Jigsaw"],
+    ["RenOuYanYueDao", "偃月刀", "偃月刀", "CRESCENT BLADE", "YanYueDao", "YanYueDao"],
+    ["CiGuHunDun", "刺骨混沌", "刺骨混沌", "FREEZING CHAOS", "ChaosBlade", "ChaosBlade"],
+    ["BaiYing", "白影", "白影", "WHITESHADOW", "BaiYing", "BaiYing"],
+    ["ZiMingJian", "紫冥剑", "紫冥劍", "AUREATE", "TangBlade.Default", "ZiMingJian"],
+    ["LuanYing", "乱莺剑", "亂鶯劍", "WILD ORIOLE SWORD", "LuanYing", "LuanYing,TianMiao"],
+    ["HeiMoShang", "黑魔伤", "黑魔傷", "INFERNAL ROUGE", "HeiMoShang", "HeiMoShang,HeiMoShang_Prologue"],
+    ["JueYing", "绝影", "絕影", "SHADOWLESS EDGE", "DoubleBlade.JueYing", "JueYing_R,JueYing_L"],
+    ["ChiZheZuiJian", "痴者醉剑", "痴者醉劍", "THE FANATIC'S DRUNKEN SWORD", "ChiZheCanJian", "ChiZheZuiJian"]
+].map(([id, hans, hant, en, type, classes]) => ({
+    id, key: "Weapon_" + id, label: { en, "zh-Hans": hans, "zh-Hant": hant },
+    tag: "Weapon.Type." + type,
+    classes: classes.split(",").map(c => c.startsWith("BP_") ? c : "BP_Weapon_Hun_" + c + "_C"),
+    dual: ["LuanYing", "BaiShanShuangJian", "Double", "YuuBlade", "JueYing", "SnakeDual"].includes(id)
+}));
+
+const N = { ElementStatus: "On", Frost: "On", Electrified: "On", Chaos: "On", Fire: "On", FireSound: "Off" };
+for (const weapon of mainWeapons)
+    N[weapon.key] = "On";
 const DEFAULT_TEXT = [
-    "; ChiRen and BaiYing only. The game handles hits, buildup and damage.",
-    "; Fire keeps ChiRen lit and adds a 0.3 x element fire modifier to BaiYing.",
+    "; The game handles hits, buildup and damage.",
+    "; Fire keeps ChiRen lit and adds 0.3 x element as fire damage to other enabled weapons.",
     ...Object.keys(N).map(k => k + "=" + N[k]), ""].join("\r\n");
 
 // a second load of this module replaces the first copy's timer instead of running beside it
@@ -43,6 +79,7 @@ state.blind = state.blind || {}; // keys whose copy went on but whose handle can
 state.kept = state.kept || {}; // keys whose copy landed with a handle that reads idle: a remove is sent, but whether it came off cannot be read
 state.particles = state.particles || {};
 
+let fireSound = false;
 let on = false, fire = true, frost = true, elec = true, chaos = true;
 let applied = false, readAt = -Infinity, made = false;
 const logLines = [], run = Date.now();
@@ -204,6 +241,9 @@ function readSettings() {
         frost = onOff(text, "Frost", true);
         elec = onOff(text, "Electrified", true);
         chaos = onOff(text, "Chaos", true);
+        fireSound = onOff(text, "FireSound", false);
+        for (const weapon of mainWeapons)
+            weapon.enabled = onOff(text, weapon.key, true);
         diagnose("settings");
     }
     catch (e) {
@@ -321,18 +361,155 @@ function hasTag(asc, name, check) {
     }
 }
 
-// which of the two blades is in hand, or undefined for any other weapon
-function bladeOf(asc, check) {
-    if (hasTag(asc, CHIREN, check))
-        return "CHIREN";
-    if (hasTag(asc, BAIYING, check))
-        return "BAIYING";
-    return undefined;
+function readMainGroup(pawn, main, i) {
+    const group = main.Get(i).WeaponActors;
+    const count = group.Num();
+    if (count !== 1 && count !== 2)
+        return;
+    const actors = [], classes = [];
+    for (let j = 0; j < count; j++) {
+        const actor = group.Get(j);
+        if (!actor || !KSL.IsValid(actor) || !actor.Slot || actor.Slot.TagName !== "Weapon.Slot.Main"
+            || !(leadsToPawn(actor, pawn, "GetAttachParentActor") || leadsToPawn(actor, pawn, "GetOwner")))
+            break;
+        actors.push(actor);
+        classes.push(actor.GetClass().GetName());
+    }
+    if (actors.length !== count || new Set(classes).size !== count)
+        return;
+    const weapon = mainWeapons.find(w => w.dual === (count === 2) && classes.every(c => w.classes.includes(c)));
+    if (!weapon)
+        return;
+    // Keep the engine's order for MAIN logs. A dual group has a fixed recipient even when the array flips.
+    const target = weapon.dual ? actors[classes.indexOf(weapon.classes[0])] : actors[0];
+    return { weapon, index: i, actors, classes, target, partner: actors.find(a => a !== target) };
+}
+
+// Only the two previously supported blades can use tag-only compatibility without a slot API.
+function mainGroup(pawn, asc, check) {
+    if (typeof pawn.GetCharacterWeaponsComponent !== "function") {
+        const red = hasTag(asc, CHIREN, check), white = hasTag(asc, BAIYING, check);
+        if (!check.tagError && red !== white)
+            return { weapon: mainWeapons.find(w => w.tag === (red ? CHIREN : BAIYING)), via: "legacy-tag" };
+        return;
+    }
+    const component = pawn.GetCharacterWeaponsComponent();
+    if (!component || !KSL.IsValid(component))
+        return;
+    const map = component.RuntimeWeaponData;
+    let main, slot;
+    const max = map.GetMaxIndex();
+    for (let i = 0; i < max; i++) {
+        if (map.IsValidIndex(i) !== true)
+            continue;
+        let key;
+        try { key = map.GetKey(i); }
+        catch (e) { continue; }
+        if (key.TagName === "Weapon.Slot.Main") {
+            if (slot)
+                return;
+            slot = key;
+            main = map.Get(key).Weapons;
+        }
+    }
+    if (!main)
+        return;
+    const n = main.Num();
+    const index = pending => {
+        try {
+            if (typeof component.GetCurrentWeaponIndex !== "function")
+                return;
+            const value = component.GetCurrentWeaponIndex(slot, pending);
+            if (Number.isInteger(value))
+                return value;
+        }
+        catch (e) { /* Some builds do not expose the index. */ }
+    };
+    const current = index(false), pending = index(true);
+    check.indices = " current=" + (current ?? "?") + " pending=" + (pending ?? "?");
+    check.switching = current !== undefined && pending !== undefined && current !== pending;
+    const selected = check.switching ? pending : current;
+    function readGroup(i) {
+        const group = readMainGroup(pawn, main, i);
+        if (group) {
+            group.via = current === undefined ? "unique" : "index";
+            if (i !== 0)
+                group.zero = readMainGroup(pawn, main, 0);
+        }
+        return group;
+    }
+    if (selected !== undefined) {
+        if (selected < 0 || selected >= n)
+            return;
+        const indexed = readGroup(selected);
+        if (!indexed)
+            return;
+        if (!check.switching && hasTag(asc, indexed.weapon.tag, check))
+            return check.tagError ? undefined : indexed;
+        // Only retain the old blade for a known, enabled counterpart. Never activate on a partial match.
+        const from = state.blade || (switchingFrom && switchingFrom.blade);
+        const blade = activeBlade(indexed.weapon);
+        if (!from || !blade || check.tagError)
+            return;
+        if (blade !== from || check.switching) {
+            check.awaitingBlade = blade !== from;
+            return;
+        }
+        // The tag changed first. Confirm the other group below, but wait for the index.
+    }
+    const matches = [];
+    for (let i = 0; i < n; i++) {
+        if (i === selected)
+            continue;
+        const group = readGroup(i);
+        if (group && hasTag(asc, group.weapon.tag, check))
+            matches.push(group);
+    }
+    if (selected !== undefined) {
+        check.awaitingBlade = !check.tagError && matches.length === 1 && !!activeBlade(matches[0].weapon);
+        return;
+    }
+    if (pending === undefined && !check.tagError && matches.length === 2 && (state.blade || switchingFrom)) {
+        const blades = matches.map(group => activeBlade(group.weapon));
+        check.awaitingBlade = blades.every(Boolean) && blades.includes(state.blade || switchingFrom.blade);
+        return;
+    }
+    if (matches.length === 1 && !check.tagError && (pending === undefined || pending === matches[0].index))
+        return matches[0];
+}
+
+function activeBlade(weapon) {
+    if (weapon && weapon.enabled)
+        return activeBladeId(weapon);
+}
+
+function activeBladeId(weapon) {
+    return weapon.id === "ChiRen" ? "CHIREN" : weapon.id === "BaiYing" ? "BAIYING" : weapon.id;
+}
+
+let lastMain, switchingFrom;
+function currentWeapon(pawn, asc, check) {
+    let group;
+    try { group = mainGroup(pawn, asc, check); }
+    catch (e) { check.tagError = "main slot " + e; }
+    const status = (group ? "id=" + group.weapon.id + " index=" + (group.index ?? "?")
+        + " enabled=" + flag(group.weapon.enabled) + " via=" + group.via + " tag=" + group.weapon.tag
+        + " classes=" + (group.classes || []).join(",")
+        + " paths=" + (group.actors || []).map(actor => field(() => KSL.GetPathName(actor))).join(",")
+        : "id=? via=" + (check.switching ? "switching" : "unknown"))
+        + (check.indices || "");
+    if (status !== lastMain) {
+        log("MAIN ticks=" + ticks + " " + status);
+        lastMain = status;
+    }
+    return group;
 }
 
 function notePawn(pawn, asc) {
     if (pawn !== state.pawnRef)
         buffProbes = {};
+    lastMain = switchingFrom = undefined;
+    iceSounds = [];
     state.pawnRef = pawn;
     state.ascRef = asc;
     state.apiSaid = false;
@@ -425,6 +602,85 @@ function dropGe(asc, key, path) {
 }
 
 // Do not borrow a copy the game already owns. On expiry a fresh handle is saved.
+// The BaiYing ice cue is a suspected source of the idle crackling. Never stop a whole Ak component.
+const iceCue = "/Game/PBZContent/Blueprint/Item/GameplayEffect/Weapon/GC_BaiYing_Buff.Default__GC_BaiYing_Buff_C";
+const iceSoundPath = "|Cue=" + iceCue + "|Component=" + iceCue + ":GCC_WeaponEffect_C_1";
+let soundActors = [], iceSounds = [];
+
+function soundSnapshot() {
+    try {
+        const tags = [], ids = new Map();
+        const type = UE.AkComponent.StaticClass();
+        for (const actor of soundActors) {
+            const list = actor.K2_GetComponentsByClass(type);
+            for (let i = 0; i < list.Num(); i++) {
+                const component = list.Get(i);
+                if (!KSL.IsValid(component) || component.GetOwner() !== actor)
+                    continue;
+                const names = component.ComponentTags;
+                for (let j = 0; j < names.Num(); j++) {
+                    const name = String(names.Get(j));
+                    if (/BaiYing|GCC_WeaponEffect/.test(name))
+                        tags.push(name);
+                    const match = /😀([0-9]+)$/.exec(name);
+                    if (!match)
+                        continue;
+                    const id = Number(match[1]);
+                    const cue = name.slice(0, match.index);
+                    const exact = /^GameplayCue\.Buff\.BaiYing\.Buff[0-9]+$/.test(cue.split("|")[0])
+                        && cue.slice(cue.indexOf("|")) === iceSoundPath;
+                    // Even an unrelated tag with this ID invalidates its use as new evidence.
+                    ids.set(id, !ids.has(id) && exact && id > 0 && id <= 2147483647
+                        ? { actor, component, name, id } : undefined);
+                }
+            }
+        }
+        return { tags, ids };
+    }
+    catch (e) { diagnose("fire-sound", "snapshot " + e); }
+}
+
+function checkIceSounds(before) {
+    const previous = iceSounds;
+    iceSounds = [];
+    const snapshot = soundSnapshot();
+    if (!snapshot)
+        return;
+    if (before) {
+        for (const [id, entry] of snapshot.ids)
+            if (entry && !before.ids.has(id))
+                previous.push({ ...entry, start: Date.now() });
+        if (!previous.some(entry => !entry.system))
+            say("sound", "no new match tags=" + JSON.stringify(snapshot.tags));
+    }
+    for (const entry of previous) {
+        const { actor, component, name, id } = entry;
+        try {
+            const current = snapshot.ids.get(id);
+            const system = UE.SubsystemBlueprintLibrary.GetWorldSubsystem(state.pawnRef, UE.PBZSoundFXSubsystem.StaticClass());
+            if (!current || current.component !== component || current.actor !== actor || current.name !== name
+                || Date.now() - entry.start >= 8000 || Date.now() < entry.start
+                || !KSL.IsValid(system) || (entry.system && system !== entry.system)
+                || system.GetAkComponentByPlayingID(id) !== component) {
+                say("sound", "discard id=" + id + " tags=" + JSON.stringify(snapshot.tags));
+                continue;
+            }
+            if (fireSound) {
+                if (!entry.system)
+                    log("FIRE_SOUND allow id=" + id + " tag=" + name);
+                entry.system = system;
+                iceSounds.push(entry);
+            }
+            else {
+                system.PBZStopPlayingID(id, 0);
+                log("FIRE_SOUND stop requested id=" + id + " tag=" + name);
+            }
+            diagnose("fire-sound");
+        }
+        catch (e) { diagnose("fire-sound", "playback " + e); }
+    }
+}
+
 function syncGe(asc, key, path, want) {
     if (state.blind[key] && want)
         return;
@@ -438,8 +694,15 @@ function syncGe(asc, key, path, want) {
         if (effectCount(asc, c) !== 0)
             return;
         again = state.owned[key] !== undefined; // a copy we held that is gone now: this apply puts it back
+        const before = key === "ice" && soundSnapshot();
         try {
             state.owned[key] = asc.BP_ApplyGameplayEffectToSelf(c, 1, asc.MakeEffectContext());
+            if (before) {
+                if (verifiedHandle("ice"))
+                    checkIceSounds(before);
+                else
+                    diagnose("fire-sound", "unverified ice handle");
+            }
             noteApiReturn(state.owned[key]);
         }
         catch (e) { bad = e; }
@@ -672,24 +935,57 @@ function dropLayer(key) {
     say(key, "off");
 }
 
-function syncLayer(key, mesh, blade) {
-    const parts = state.particles[key];
-    if (parts && parts.every(p => oldObjectValid(p) && p.IsActive()))
+// Local LOD0 blade spans (cm). Asymmetric pairs use the class order in mainWeapons.
+const bladeSpans = {
+    WoodenSword: [20, 94], Tang: [20, 110], IronBlade: [30, 108, -7], Double: [15, 67],
+    Long: [25, 165], GuiTouBlade: [40, 154, -10], ChiZheCanJian: [20, 105], ZhanMaBlade: [35, 155, -10],
+    SnakeDual: [30, 115], RenOuQingTongJian: [20, 96], PoJun: [50, 155], SlitheringSword: [20, 130],
+    BaiShanShuangJian: [15, 85], HorizontalBlade: [25, 145], YuuBlade: [20, 115, -5], Jigsaw: [25, 145],
+    CiGuHunDun: [20, 112], ZiMingJian: [20, 105], LuanYing: [15, 65], HeiMoShang: [20, 110],
+    JueYing: [15, 66], ChiZheZuiJian: [20, 110]
+};
+const secondSpans = { SnakeDual: [25, 75], LuanYing: [20, 95] };
+const snakeBones = ["swBn_003", "swBn_011", "swBn_019", "swBn_027"];
+
+function bladeLayout(blade, second, mesh) {
+    if (weaponClasses[blade]) {
+        const length = blade === "CHIREN" ? 180.15 : 195.18;
+        return { points: [0.1, 0.35, 0.6, 0.85].map(t => [0, length * t]), flame: [0, 0], scale: 1.08 };
+    }
+    if (blade === "RenOuYanYueDao")
+        return { points: [[-2, 110], [-8, 125], [-11, 140], [-25, 155]], flame: [-1, 108], scale: 0.278 };
+    const [start, end, y = 0] = (second && secondSpans[blade]) || bladeSpans[blade];
+    const points = [0, 1, 2, 3].map(i => [y * i / 3, start + (end - start) * i / 3]);
+    let sockets;
+    if (blade === "SlitheringSword" && typeof mesh.DoesSocketExist === "function"
+        && snakeBones.every(name => mesh.DoesSocketExist(name)))
+        sockets = snakeBones;
+    return { points, sockets, flame: [0, start], scale: (end - start) / 180.15 };
+}
+
+function syncLayer(key, slot, mesh, blade, second) {
+    const parts = state.particles[slot];
+    if (parts && parts.mesh === mesh && parts.blade === blade && parts.every(p => oldObjectValid(p) && p.IsActive()))
         return;
-    dropLayer(key);
+    dropLayer(slot);
     const [asset, disabled] = layers[key];
     const system = UE.NiagaraSystem.Load(VFX + asset + "." + asset.split("/").pop());
     if (!system) {
-        say(key, "missing " + asset);
+        say(slot, "missing " + asset);
         return;
     }
-    const length = blade === "CHIREN" ? 180.15 : 195.18;
-    const offsets = key === "flame" ? [0] : [0.10, 0.35, 0.60, 0.85];
+    const layout = bladeLayout(blade, second, mesh);
+    const flame = key === "flame";
+    const points = flame ? [layout.flame] : layout.points;
+    const rotation = flame && blade === "RenOuYanYueDao"
+        ? UE.KismetMathLibrary.MakeRotFromZ(new UE.Vector(0, -20, 46)) : new UE.Rotator(0, 0, 0);
     const spawned = [];
     try {
-        for (const at of offsets) {
-            const part = UE.NiagaraFunctionLibrary.SpawnSystemAttached(system, mesh, "None",
-                new UE.Vector(0, 0, length * at), new UE.Rotator(0, 0, 0),
+        for (let i = 0; i < points.length; i++) {
+            const socket = !flame && layout.sockets && layout.sockets[i];
+            const [y, z] = socket ? [0, 0] : points[i];
+            const part = UE.NiagaraFunctionLibrary.SpawnSystemAttached(system, mesh, socket || "None",
+                new UE.Vector(0, y, z), rotation,
                 UE.EAttachLocation.KeepRelativeOffset, false, false, UE.ENCPoolMethod.None, false);
             if (!part)
                 throw new Error("spawn failed");
@@ -697,10 +993,10 @@ function syncLayer(key, mesh, blade) {
             for (const emitter of disabled)
                 part.SetEmitterEnable(emitter, false);
             // Keep a single motion trail near the middle of the blade.
-            if (key === "frost" && at !== 0.60)
+            if (key === "frost" && i !== 2)
                 part.SetEmitterEnable("FireDrak003", false);
             if (key === "flame")
-                part.SetRelativeScale3D(new UE.Vector(1, 1, 1.08));
+                part.SetRelativeScale3D(new UE.Vector(1, 1, layout.scale));
             if (key === "frost" && blade === "CHIREN")
                 part.SetRelativeScale3D(new UE.Vector(1.3, 1.3, 1));
             part.Activate(true);
@@ -711,8 +1007,11 @@ function syncLayer(key, mesh, blade) {
             part.K2_DestroyComponent(part);
         throw e;
     }
-    state.particles[key] = spawned;
-    say(key, "on " + blade + " x" + spawned.length);
+    spawned.mesh = mesh;
+    spawned.blade = blade;
+    state.particles[slot] = spawned;
+    say(slot, "on " + blade + " x" + spawned.length + " mesh=" + field(() => KSL.GetPathName(mesh))
+        + " layout=" + (flame ? points + " scale=" + layout.scale : (layout.sockets || points).join("/")));
 }
 
 function field(read) {
@@ -1026,7 +1325,9 @@ function noteWeapon(pawn, blade, weapon) {
     const phase = auditPhase(identity);
     if (changed || state.vfx.recheck || phase) {
         const snapshot = weaponSnapshot(weapon.actor);
-        const status = phase && modifierStatus(snapshot.rows);
+        const partner = phase && weapon.partner && weaponSnapshot(weapon.partner);
+        const status = phase && modifierStatus(partner
+            ? snapshot.rows && partner.rows && snapshot.rows.concat(partner.rows) : snapshot.rows);
         if (changed || state.vfx.recheck || status || !audit.waiting) {
             const stamp = " time=" + Date.now() + " ticks=" + ticks;
             const sample = " sample=" + (phase || (changed ? "event" : "recheck"));
@@ -1041,36 +1342,49 @@ function noteWeapon(pawn, blade, weapon) {
     state.vfx.buffApplied = false;
     for (const effect of weaponEffects)
         if (effect.enabled(blade) && !effect.owned)
-            syncWeaponBuff(effect, pawn, blade, weapon.actor, identity.includes("?") ? undefined : identity);
+            syncWeaponBuff(effect, pawn, blade, weapon, identity.includes("?") ? undefined : identity);
 }
 
-function syncParticles(pawn, blade) {
-    const wanted = { flame: fire && blade === "BAIYING", frost, lightning: elec, burning: chaos };
-    let mesh;
+function syncParticles(pawn, blade, group) {
+    const wanted = { flame: weaponFire.enabled(blade), frost, lightning: elec, burning: chaos };
+    let mesh, secondMesh;
     if (blade && Object.values(wanted).some(Boolean)) {
         let weapon;
         try {
-            weapon = weaponMesh(pawn, blade);
+            if (group && group.actors) {
+                const actor = group.target, part = weaponPart(actor);
+                if (part)
+                    weapon = { actor, mesh: part, partner: group.partner };
+            }
+            else
+                weapon = weaponMesh(pawn, blade);
             mesh = weapon && weapon.mesh;
             say("mesh", mesh ? "on " + blade : "waiting for " + blade);
         }
         catch (e) { say("mesh", "lookup failed: " + e); }
         noteWeapon(pawn, blade, weapon);
+        if (group?.partner) {
+            try { secondMesh = weaponPart(group.partner); }
+            catch (e) { say("secondary", "lookup failed: " + e); }
+        }
     }
     else {
         state.vfx.weapon = undefined;
         state.vfx.modifierKey = undefined;
     }
-    for (const key in layers) {
-        try {
-            if (mesh !== state.mesh || !mesh || !wanted[key])
-                dropLayer(key);
-            if (mesh && wanted[key])
-                syncLayer(key, mesh, blade);
+    for (const second of [false, true]) {
+        const parent = second ? secondMesh : mesh;
+        for (const key in layers) {
+            const slot = second ? "second-" + key : key;
+            try {
+                if (parent && (!second || parent !== mesh) && wanted[key])
+                    syncLayer(key, slot, parent, blade, second);
+                else
+                    dropLayer(slot);
+            }
+            catch (e) { say(slot, "failed: " + e); }
         }
-        catch (e) { say(key, "failed: " + e); }
     }
-    state.mesh = mesh;
 }
 
 // Only the numerical Chaos buff needs this tag. Do not impersonate the ChaosBlade weapon.
@@ -1093,14 +1407,28 @@ function syncChaosTag(pawn, asc, want) {
 }
 
 
-function syncPlayer(pawn, asc, blade) {
-    const wantChaos = !!blade && chaos;
+// Look before applying a player buff. Never treat rows from a live handle as a reason to drop it.
+function needsPlayerEffect(group, key, wanted) {
+    if (!wanted || !group.actors || ownedActive(state.ascRef, key, elements[key][0]))
+        return wanted;
+    if (!group.tags)
+        group.tags = new Set(group.actors.flatMap(actor => (weaponSnapshot(actor).rows || ["?"]).map(row => row[0])));
+    return !group.tags.has("?") && !elements[key][1].some(t => group.tags.has("Damage.Attack.Target." + t));
+}
+
+function syncPlayer(pawn, asc, blade, group) {
+    const wantChaos = needsPlayerEffect(group, "chaos", !!blade && chaos);
     const ready = pawn && syncChaosTag(pawn, asc, wantChaos);
-    syncGe(asc, "ice", ICE_FX, !!blade && frost);
-    syncGe(asc, "thunder", THUNDER_FX, !!blade && elec);
+    syncGe(asc, "ice", ICE_FX, needsPlayerEffect(group, "ice", !!blade && frost));
+    // MengHua may write to group zero regardless of the selected index.
+    const thunder = !!blade && elec && (!group.index || group.zero?.weapon.enabled);
+    const usePlayer = !!thunder && (!weaponThunder.owned || state.owned.thunder !== undefined)
+        && needsPlayerEffect(group, "thunder", true)
+        && (!group.index || needsPlayerEffect(group.zero, "thunder", true));
+    syncGe(asc, "thunder", THUNDER_FX, usePlayer);
     syncGe(asc, "chaos", CHAOS_FX, wantChaos && ready);
     syncFireGe(asc, fire && blade === "CHIREN");
-    syncParticles(pawn, blade);
+    syncParticles(pawn, blade, group);
 }
 
 // Handles belong to the old ASC. Loose tag calls, unlike handle removal, resolve the actor's current ASC.
@@ -1171,7 +1499,8 @@ function checkPlayer(check) {
     check.stage = "apis";
     noteApis(asc);
     check.stage = "weapon";
-    const blade = bladeOf(asc, check);
+    const group = currentWeapon(pawn, asc, check);
+    const blade = group && activeBlade(group.weapon);
     diagnose("weapon", check.tagError);
     check.blade = blade || (check.tagError ? "?" : "none");
     for (const effect of weaponEffects) {
@@ -1180,20 +1509,28 @@ function checkPlayer(check) {
         if (effect.owned && check.tagError)
             forgetWeaponBuff(effect, "unconfirmed blade unreadable");
         if (effect.owned)
-            reviewWeaponBuff(effect, !on ? "off" : blade !== effect.owned.blade ? "switch"
+            reviewWeaponBuff(effect, !on ? "off" : blade !== effect.owned.blade || group?.target !== effect.owned.target ? "switch"
                 : !effect.enabled(blade) ? effect.name + "-off" : undefined);
     }
+    const now = Date.now();
+    if (switchingFrom && now > switchingFrom.until)
+        switchingFrom = undefined;
+    const previousBlade = state.blade || (switchingFrom && switchingFrom.blade);
+    if (!on || !check.awaitingBlade || settingsResult === "failed")
+        switchingFrom = undefined;
+    else if (state.blade)
+        switchingFrom = { blade: state.blade, until: now + SETTLE_MS };
     const options = [frost, elec, chaos].join();
     if (!on || !blade || check.tagError || settingsResult === "failed" || !(frost || elec || chaos))
         audit = undefined;
-    else if (state.blade && blade !== state.blade)
+    else if (previousBlade && blade !== previousBlade)
         audit = { options, deadline: Date.now() + 12000 };
     else if (audit && audit.options !== options)
         audit = undefined;
     const bladeChanged = blade !== state.blade;
     if (on && bladeChanged) {
         state.blade = blade;
-        log("BLADE " + (blade || "none: nothing happens until you hold the ChiRen or the BaiYing blade"));
+        log("BLADE " + (blade || "none: no active weapon effects"));
     }
     if (on !== applied) {
         applied = on;
@@ -1203,7 +1540,14 @@ function checkPlayer(check) {
             endRun();
     }
     check.stage = "sync";
-    syncPlayer(pawn, asc, on ? blade : undefined);
+    // Between confirmed groups the player can still own a playing cue. Leave the old weapon alone.
+    check.switchSound = on && !blade && !check.tagError && settingsResult === "ok" && (check.switching || check.awaitingBlade);
+    soundActors = [pawn, ...(group?.actors || [])];
+    // The same settings read can disable both sound and the current weapon or master switch.
+    const closingSound = !fireSound && settingsResult === "ok";
+    if (iceSounds.length && (closingSound || (on && (blade || check.switchSound))))
+        checkIceSounds();
+    syncPlayer(pawn, asc, on ? blade : undefined, group);
     if (on && blade) {
         if ((bladeChanged || previousElec !== elec) && lastSlotTick !== ticks) {
             const reason = previousElec !== elec ? "lightning-" + flag(elec) : "blade";
@@ -1221,7 +1565,7 @@ function checkPlayer(check) {
 
 const weaponThunder = { name: "thunder", close: "closeThunder", enabled: () => elec,
     targets: ["Damage.Attack.Target.ElectrifiedAccumulation", "Damage.Attack.Target.LightningDamage"], value: 0.5 };
-const weaponFire = { name: "fire", close: "closeWeaponFire", enabled: blade => fire && blade === "BAIYING",
+const weaponFire = { name: "fire", close: "closeWeaponFire", enabled: blade => fire && blade && blade !== "CHIREN",
     targets: ["Damage.Attack.Target.FireDamage"], value: Math.fround(0.3) };
 const weaponEffects = [weaponThunder, weaponFire];
 
@@ -1247,13 +1591,12 @@ function visitWeaponMap(map, visit) {
     }
 }
 
-function sourceBlade(effect, { pawn, target, blade, asc }, adding) {
+function sourceBlade(effect, { pawn, target, partner, blade, asc, donor }, adding) {
     requireWeapon(KSL.IsValid(gameInstance) && KSL.IsValid(pawn) && KSL.IsValid(asc)
         && UE.GameplayStatics.GetPlayerCharacter(gameInstance, 0) === pawn
         && UE.AbilitySystemBlueprintLibrary.GetAbilitySystemComponent(pawn) === asc, "player changed");
     if (adding)
-        requireWeapon(asc.HasMatchingGameplayTag(tag(BAIYING)) === (blade === "BAIYING")
-            && asc.HasMatchingGameplayTag(tag(CHIREN)) === (blade === "CHIREN"), "blade changed");
+        requireWeapon(mainGroup(pawn, asc, {})?.target === target, "blade changed");
     let main;
     const component = pawn.GetCharacterWeaponsComponent();
     requireWeapon(KSL.IsValid(component), "missing weapons component");
@@ -1265,40 +1608,24 @@ function sourceBlade(effect, { pawn, target, blade, asc }, adding) {
             main = data.Weapons;
         }
     });
-    if (effect === weaponFire) {
-        const count = main.Num();
-        requireWeapon(Number.isInteger(count) && count > 0, "invalid main weapons");
-        let found = 0;
-        for (let i = 0; i < count; i++) {
-            const actors = main.Get(i).WeaponActors;
-            const n = actors.Num();
-            requireWeapon(Number.isInteger(n) && n >= 0, "invalid weapon actors");
-            for (let j = 0; j < n; j++)
-                if (actors.Get(j) === target) {
-                    requireWeapon(n === 1, "ambiguous BaiYing");
-                    found++;
-                }
+    const count = main.Num();
+    requireWeapon(Number.isInteger(count) && count > 0, "invalid main weapons");
+    let found, other;
+    for (let i = 0; i < count; i++) {
+        const group = readMainGroup(pawn, main, i);
+        if (group && group.target === target) {
+            requireWeapon(!found && activeBladeId(group.weapon) === blade
+                && group.partner === partner, "changed group");
+            found = group;
         }
-        requireWeapon(found === 1 && KSL.IsValid(target) && target.Slot.TagName === "Weapon.Slot.Main"
-            && weaponClasses.BAIYING.endsWith("." + target.GetClass().GetName())
-            && (leadsToPawn(target, pawn, "GetAttachParentActor") || leadsToPawn(target, pawn, "GetOwner")), "invalid BaiYing");
-        return;
+        else if (effect === weaponThunder && count === 2 && group && group.weapon.enabled)
+            other = group;
     }
-    requireWeapon(main && main.Num() === 2, "expected two main weapons");
-    const pair = {};
-    for (let i = 0; i < 2; i++) {
-        const actors = main.Get(i).WeaponActors;
-        requireWeapon(actors.Num() === 1, "ambiguous weapon actors");
-        const actor = actors.Get(0);
-        requireWeapon(actor && KSL.IsValid(actor) && (leadsToPawn(actor, pawn, "GetAttachParentActor")
-            || leadsToPawn(actor, pawn, "GetOwner")), "invalid or foreign actor");
-        const name = actor.GetClass().GetName();
-        const key = Object.keys(weaponClasses).find(k => weaponClasses[k].endsWith("." + name));
-        requireWeapon(key && !pair[key] && actor.Slot.TagName === "Weapon.Slot.Main", "unexpected weapon");
-        pair[key] = actor;
-    }
-    requireWeapon(pair[blade] === target, "selected weapon changed");
-    return pair[blade === "CHIREN" ? "BAIYING" : "CHIREN"];
+    requireWeapon(found, "selected weapon changed");
+    if (donor)
+        requireWeapon(KSL.IsValid(donor) && (leadsToPawn(donor, pawn, "GetAttachParentActor")
+            || leadsToPawn(donor, pawn, "GetOwner")), "foreign source");
+    return other;
 }
 
 function matchesRows(effect, rows) {
@@ -1306,16 +1633,18 @@ function matchesRows(effect, rows) {
         attack === target && origin === "Damage.Attack.Target.ElementDamage" && type === 2 && value === effect.value && handle === 0));
 }
 
-function fireModifiers() {
-    const row = new UE.AttackDataModifier();
-    row.Handle = 0;
-    row.AttackTag = tag(weaponFire.targets[0]);
-    row.OriginAttackTag = tag("Damage.Attack.Target.ElementDamage");
-    row.ModifyType = 2;
-    row.Value = weaponFire.value;
+function makeModifiers(effect) {
     const modifiers = new UE.AttackDataModifiers();
-    modifiers.Modifiers.Add(row);
-    requireWeapon(matchesRows(weaponFire, weaponRows(modifiers)), "invalid fire modifier");
+    for (const name of effect.targets) {
+        const row = new UE.AttackDataModifier();
+        row.Handle = 0;
+        row.AttackTag = tag(name);
+        row.OriginAttackTag = tag("Damage.Attack.Target.ElementDamage");
+        row.ModifyType = 2;
+        row.Value = effect.value;
+        modifiers.Modifiers.Add(row);
+    }
+    requireWeapon(matchesRows(effect, weaponRows(modifiers)), "invalid " + effect.name + " modifier");
     return modifiers;
 }
 
@@ -1343,11 +1672,8 @@ function weaponBuffs(actor, source) {
         requireWeapon(Number.isInteger(particles) && particles >= 0, "invalid particle count");
         const entry = { key, particles, rows };
         buffs.push(entry);
-        if (source && rows.some(row => weaponThunder.targets.includes(row[0]))) {
-            requireWeapon(!source.modifiers && matchesRows(weaponThunder, rows), "ambiguous thunder source");
-            source.modifiers = modifiers;
-            source.key = key;
-        }
+        if (source && hasWeaponEffect(weaponThunder, entry))
+            source.push({ actor, key, modifiers, rows });
     });
     return buffs.sort((a, b) => a.key - b.key);
 }
@@ -1356,11 +1682,16 @@ function hasWeaponEffect(effect, buff) {
     return buff.rows.some(row => effect.targets.includes(row[0]));
 }
 
-function syncWeaponBuff(effect, pawn, blade, target, identity) {
+function groupEvidence(partner, other, source) {
+    return JSON.stringify([partner && weaponBuffs(partner), other && weaponBuffs(other.target, source),
+        other?.partner && weaponBuffs(other.partner, source)]);
+}
+
+function syncWeaponBuff(effect, pawn, blade, { actor: target, partner }, identity) {
     const asc = state.ascRef;
     const now = Date.now();
-    if (!effect.window || effect.window.target !== target || effect.window.asc !== asc || effect.window.pawn !== pawn)
-        effect.window = { pawn, asc, target, blade, identity, since: now };
+    if (!effect.window || effect.window.target !== target || effect.window.partner !== partner || effect.window.asc !== asc || effect.window.pawn !== pawn)
+        effect.window = { pawn, asc, target, partner, blade, identity, since: now };
     const w = effect.window;
     if (w.attempted)
         return;
@@ -1375,41 +1706,45 @@ function syncWeaponBuff(effect, pawn, blade, target, identity) {
     try {
         const thunder = effect === weaponThunder;
         const handle = thunder && verifiedHandle("thunder");
-        requireWeapon(!thunder || handle, "unverified player thunder");
+        requireWeapon(!thunder || handle || (state.owned.thunder === undefined && !state.blind.thunder
+            && sampleCount(asc, THUNDER_FX) === 0), "unverified player thunder");
         requireWeapon(UE.NiagaraComponent, "missing particle array binding");
         const other = sourceBlade(effect, w, true);
         const before = weaponBuffs(target);
-        if (before.some(b => b.key === w.retired || hasWeaponEffect(effect, b))) {
+        if (before.some(b => b.key === w.retired || hasWeaponEffect(effect, b))
+            || (partner && weaponBuffs(partner).some(b => hasWeaponEffect(effect, b)))) {
             w.first = undefined;
             return;
         }
-        const source = {};
-        const origin = other && weaponBuffs(other, source);
-        requireWeapon(!thunder || source.modifiers, "no pure thunder source");
+        const candidates = [];
+        const origin = groupEvidence(partner, other, candidates);
+        // A readable but unsuitable reserve stays untouched. An unreadable map throws before this point.
+        const source = candidates.length === 1 && matchesRows(weaponThunder, candidates[0].rows) ? candidates[0] : {};
         requireWeapon(typeof target.AddWeaponBuffWithNiagaraComponents === "function"
             && typeof target.RemoveWeaponBuff === "function", "missing weapon binding");
-        if (!w.first || w.first.handle !== handle || w.first.other !== other || w.first.key !== source.key) {
-            w.first = { handle, other, key: source.key };
+        if (!w.first || w.first.handle !== handle || w.first.other !== other?.target || w.first.actor !== source.actor || w.first.key !== source.key) {
+            w.first = { handle, other: other?.target, actor: source.actor, key: source.key };
             return;
         }
         const empty = UE.NewArray(UE.NiagaraComponent);
         requireWeapon(empty.Num() === 0, "particle array not empty");
-        if (!thunder)
-            source.modifiers = fireModifiers();
+        const modifiers = source.modifiers || makeModifiers(effect);
         diagnose("weapon-" + effect.name);
         w.attempted = true;
-        weaponLog(effect, "add blade=" + blade + " source=" + (thunder
-            ? (blade === "CHIREN" ? "BAIYING" : "CHIREN") + " key=" + source.key : "FireDamage x0.3"));
-        const id = target.AddWeaponBuffWithNiagaraComponents(empty, source.modifiers, LONG_SECONDS);
+        weaponLog(effect, "add blade=" + blade + " source=" + (source.actor
+            ? activeBladeId(other.weapon) + " key=" + source.key : thunder ? "constructed x0.5" : "FireDamage x0.3")
+            + " class=" + target.GetClass().GetName() + " path=" + field(() => KSL.GetPathName(target)));
+        const id = target.AddWeaponBuffWithNiagaraComponents(empty, modifiers, LONG_SECONDS);
         weaponLog(effect, "returned id=" + id);
         requireWeapon(Number.isInteger(id) && id > 0 && id <= 2147483647 && !before.some(b => b.key === id), "invalid or reused key");
-        requireWeapon(sourceBlade(effect, w, true) === other, "source changed");
+        const confirmed = sourceBlade(effect, w, true);
+        requireWeapon(confirmed?.target === other?.target && confirmed?.partner === other?.partner, "source changed");
         const after = weaponBuffs(target);
         const added = after.find(b => b.key === id);
         requireWeapon(added && matchesRows(effect, added.rows) && added.particles === 0, "unverified new buff");
         requireWeapon(JSON.stringify(after.filter(b => b !== added)) === JSON.stringify(before)
-            && (!other || JSON.stringify(weaponBuffs(other)) === JSON.stringify(origin)), "other buffs changed");
-        effect.owned = { pawn, asc, blade, target, other, id, added: JSON.stringify(added), start: now };
+            && groupEvidence(partner, confirmed) === origin, "other buffs changed");
+        effect.owned = { pawn, asc, blade, target, partner, donor: source.actor, id, added: JSON.stringify(added), start: now };
         state[effect.close] = reason => reviewWeaponBuff(effect, reason);
         state.vfx.recheck = true;
         weaponLog(effect, "active blade=" + blade + " id=" + id);
@@ -1440,23 +1775,28 @@ function forgetWeaponBuff(effect, message, allowRecovery) {
 
 function reviewWeaponBuff(effect, reason) {
     const owned = effect.owned;
-    const { target, other, id } = owned;
+    const { target, partner, id } = owned;
     try {
-        requireWeapon(sourceBlade(effect, owned) === other, "source changed");
+        const other = sourceBlade(effect, owned);
         const buffs = weaponBuffs(target);
         const current = buffs.find(b => b.key === id);
         if (!current)
             return forgetWeaponBuff(effect, "gone", !reason);
         requireWeapon(JSON.stringify(current) === owned.added && !buffs.some(b => b !== current && hasWeaponEffect(effect, b)),
             "key changed or ambiguous modifier");
+        if (!reason && partner && weaponBuffs(partner).some(b => hasWeaponEffect(effect, b)))
+            reason = "partner-native";
         if (!reason)
             return;
-        const origin = other && JSON.stringify(weaponBuffs(other));
+        const origin = groupEvidence(partner, other);
         weaponLog(effect, "remove id=" + id + " reason=" + reason);
         target.RemoveWeaponBuff(id, false);
-        requireWeapon(sourceBlade(effect, owned) === other, "source changed");
+        const confirmed = sourceBlade(effect, owned);
+        requireWeapon(confirmed?.target === other?.target && confirmed?.partner === other?.partner, "source changed");
         requireWeapon(JSON.stringify(weaponBuffs(target)) === JSON.stringify(buffs.filter(b => b !== current))
-            && (!other || JSON.stringify(weaponBuffs(other)) === origin), "unexpected removal result");
+            && groupEvidence(partner, confirmed) === origin, "unexpected removal result");
+        if (reason === "partner-native")
+            effect.window = undefined;
         return forgetWeaponBuff(effect, "removed only target");
     }
     catch (e) { return forgetWeaponBuff(effect, "unconfirmed " + e, !reason); }
@@ -1483,6 +1823,10 @@ function tick() {
         diagnose("tick", check.stage + " " + e);
     }
     if (stage !== "running") {
+        if (state.pawnRef && ["no-game", "no-player", "no-asc"].includes(stage))
+            syncParticles(undefined, undefined);
+        if (stage !== "other" || !check.switchSound)
+            iceSounds = soundActors = [];
         audit = undefined;
         for (const effect of weaponEffects) {
             effect.window = undefined;
@@ -1508,7 +1852,8 @@ function stopAll(why) {
             reviewWeaponBuff(effect, "stop");
         effect.window = undefined;
     }
-    audit = undefined;
+    switchingFrom = audit = undefined;
+    iceSounds = soundActors = [];
     if (state.timer)
         clearInterval(state.timer);
     state.timer = undefined;
@@ -1544,14 +1889,14 @@ log("started, ElementStatus=" + flag(on) + ", fire=" + flag(fire) + ", frost=" +
 
 (globalThis.PBZModsMenu ||= []).push({
     id: "ChiRenElementStatus", file: FILE,
-    title: { en: "ChiRen Element Status", "zh-Hans": "炽刃元素状态", "zh-Hant": "熾刃元素狀態" },
+    title: { en: "Weapon Element Status", "zh-Hans": "武器元素状态", "zh-Hant": "武器元素狀態" },
     settings: [
         {
             key: "ElementStatus", type: "toggle", default: true, missing: false,
             label: { en: "Element status", "zh-Hans": "元素状态总开关", "zh-Hant": "元素狀態總開關" },
-            help: { en: "Master switch for the ChiRen and the BaiYing. The game decides which enemies you hit.",
-                "zh-Hans": "只对炽刃和白影生效。由游戏判定命中。",
-                "zh-Hant": "只對熾刃和白影生效。由遊戲判定命中。" }
+            help: { en: "Controls this mod’s elements and visuals for sword-type weapons and the Crescent Blade. The game determines hits.",
+                "zh-Hans": "控制本模组为剑形主武器和偃月刀添加的全部元素和外观。命中由游戏判定。",
+                "zh-Hant": "控制本模組為劍形主武器和偃月刀添加的全部元素和外觀。命中由遊戲判定。" }
         },
         {
             key: "Frost", type: "toggle", default: true, missing: true,
@@ -1563,24 +1908,42 @@ log("started, ElementStatus=" + flag(on) + ", fire=" + flag(fire) + ", frost=" +
         {
             key: "Electrified", type: "toggle", default: true, missing: true,
             label: { en: "Lightning", "zh-Hans": "雷", "zh-Hant": "雷" },
-            help: { en: "MengHua's buff adds 0.5 x element to both lightning damage and shock buildup. The game shocks at full buildup.",
-                "zh-Hans": "梦华的雷效果按元素值的 0.5 倍增加雷伤和感电累积。满条后由游戏触发感电。",
-                "zh-Hant": "夢華的雷效果按元素值的 0.5 倍增加雷傷和感電累積。滿條後由遊戲觸發感電。" }
+            help: { en: "Uses MengHua’s lightning or a weapon buff. Adds 0.5 × element to lightning damage and shock buildup. The game triggers shock.",
+                "zh-Hans": "用梦华雷或武器增益，按元素值的 0.5 倍增加雷伤和感电累积。满条后由游戏触发感电。",
+                "zh-Hant": "用夢華雷或武器增益，按元素值的 0.5 倍增加雷傷和感電累積。滿條後由遊戲觸發感電。" }
         },
         {
             key: "Chaos", type: "toggle", default: true, missing: true,
             label: { en: "Chaos fire", "zh-Hans": "混沌火", "zh-Hant": "混沌火" },
-            help: { en: "Chaos Blade's fire buff adds 0.1 x element as chaos damage. The game controls any further effects. Includes the blade's fiery look.",
-                "zh-Hans": "刺骨混沌的火效果按元素值的 0.1 倍增加混沌伤害。后续效果由游戏判定。刀身附带混沌火外观。",
-                "zh-Hant": "刺骨混沌的火效果按元素值的 0.1 倍增加混沌傷害。後續效果由遊戲判定。刀身附帶混沌火外觀。" }
+            help: { en: "Chaos Blade's fire buff adds 0.1 x element as chaos damage. The game controls any further effects. Adds a fiery look along the blade.",
+                "zh-Hans": "刺骨混沌的火效果按元素值的 0.1 倍增加混沌伤害。后续效果由游戏判定。沿刀刃添加混沌火外观。",
+                "zh-Hant": "刺骨混沌的火效果按元素值的 0.1 倍增加混沌傷害。後續效果由遊戲判定。沿刀刃添加混沌火外觀。" }
         },
         {
             key: "Fire", type: "toggle", default: true, missing: true,
             label: { en: "Fire", "zh-Hans": "普通火", "zh-Hant": "普通火" },
-            help: { en: "Keeps ChiRen’s fire state active. Adds a silent flame to BaiYing and requests 0.3 × element as fire damage. The game handles ignition.",
-                "zh-Hans": "保持炽刃的原版火焰状态。白影附带静音火焰，尝试增加 0.3 倍元素值的火伤。点燃由游戏判定。",
-                "zh-Hant": "保持熾刃的原版火焰狀態。白影附帶靜音火焰，嘗試增加 0.3 倍元素值的火傷。點燃由遊戲判定。" }
-        }
+            help: { en: "Keeps ChiRen’s fire state active. Other weapons get a silent flame and 0.3 × element as fire damage. The game handles ignition.",
+                "zh-Hans": "保持炽刃的原版火焰状态。其他武器附带静音火焰，尝试增加 0.3 倍元素值的火伤。点燃由游戏判定。",
+                "zh-Hant": "保持熾刃的原版火焰狀態。其他武器附帶靜音火焰，嘗試增加 0.3 倍元素值的火傷。點燃由遊戲判定。" }
+        },
+        {
+            key: "FireSound", type: "toggle", default: false, missing: false,
+            label: { en: "Flame sound", "zh-Hans": "火焰音效", "zh-Hant": "火焰音效" },
+            help: { en: "Suspected crackle from this mod’s ice buff. Off requests a stop only for verified sounds. On allows the next application.",
+                "zh-Hans": "噼啪声可能来自模组附加的冰效果。关闭时只尝试停止已确认的这段声音。开启后下次补挂可播放。",
+                "zh-Hant": "劈啪聲可能來自模組附加的冰效果。關閉時只嘗試停止已確認的這段聲音。開啟後下次補掛可播放。" }
+        },
+        ...mainWeapons.map(({ id, key, label }) => ({
+            key, label, type: "toggle", default: true, missing: true,
+            help: {
+                en: "Controls this mod’s elements and visuals for this weapon."
+                    + (id === "LuanYing" ? " Shared with TIANMIAO · WILD ORIOLE." : ""),
+                "zh-Hans": "控制本模组为这把武器添加的全部元素和外观。"
+                    + (id === "LuanYing" ? "与天邈·乱莺共用开关。" : ""),
+                "zh-Hant": "控制本模組為這把武器添加的全部元素和外觀。"
+                    + (id === "LuanYing" ? "與天邈·亂鶯共用開關。" : "")
+            }
+        }))
     ],
     onChange: () => { readAt = -Infinity; }
 });
