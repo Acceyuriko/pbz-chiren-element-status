@@ -66,7 +66,7 @@ const mainWeapons = [
     either: id === "LuanYing"
 }));
 
-const N = { ElementStatus: "On", Frost: "On", Electrified: "On", Chaos: "On", Fire: "On" };
+const N = { ElementStatus: "On", Frost: "On", Electrified: "On", Chaos: "On", Fire: "On", Bleed: "On" };
 for (const weapon of mainWeapons)
     N[weapon.key] = "On";
 const DEFAULT_TEXT = [
@@ -80,12 +80,13 @@ if (state.timer)
     clearInterval(state.timer);
 const previousThunder = state.closeThunder && state.closeThunder("reload");
 const previousFire = state.closeWeaponFire && state.closeWeaponFire("reload");
+const previousBleed = state.closeWeaponBleed && state.closeWeaponBleed("reload");
 state.timer = undefined;
 state.blind = state.blind || {}; // keys whose copy went on but whose handle cannot be followed: never applied twice
 state.kept = state.kept || {}; // keys whose copy landed with a handle that reads idle: a remove is sent, but whether it came off cannot be read
 state.particles = state.particles || {};
 
-let on = false, fire = true, frost = true, elec = true, chaos = true;
+let on = false, fire = true, frost = true, elec = true, chaos = true, bleed = true;
 let applied = false, readAt = -Infinity, made = false;
 const logLines = [], run = Date.now();
 let logPath, writeFailure, segment = 1, dropped = 0;
@@ -246,6 +247,7 @@ function readSettings() {
         frost = onOff(text, "Frost", true);
         elec = onOff(text, "Electrified", true);
         chaos = onOff(text, "Chaos", true);
+        bleed = onOff(text, "Bleed", true);
         for (const weapon of mainWeapons)
             weapon.enabled = onOff(text, weapon.key, true);
         diagnose("settings");
@@ -329,11 +331,13 @@ function noteEnemies(pawn, playerAsc, blade) {
                 + " chaosReduction=" + read("TakenReductionMultiplier_Chaos")
                 + " frostResist=" + sampleCount(asc, FROST_RESIST)
                 + " ignite=" + read("Ignite_Accumulation") + " igniteGE=" + sampleCount(asc, IGNITE_GE)
-                + " igniteDot=" + sampleCount(asc, IGNITE_DOT) + " fire=" + flag(fire) + " chaosEnabled=" + flag(chaos)
+                + " igniteDot=" + sampleCount(asc, IGNITE_DOT) + " bleed=" + read("Bleed_Accumulation")
+                + " fire=" + flag(fire) + " chaosEnabled=" + flag(chaos)
                 + (weaponFire.owned ? " fireKey=" + weaponFire.owned.id : "")
                 + buffs
                 + " frozenTag=" + sampleTag(asc, FROZEN_TAG) + " frozen=" + sampleCount(asc, FROST_MOB)
-                + (weaponThunder.owned ? " thunderKey=" + weaponThunder.owned.id : "");
+                + (weaponThunder.owned ? " thunderKey=" + weaponThunder.owned.id : "")
+                + (weaponBleed.owned ? " bleedKey=" + weaponBleed.owned.id : "");
             samples[path] = data;
             if (state.samples[path] !== data) {
                 if (!context)
@@ -1280,7 +1284,7 @@ function noteWeapon(pawn, blade, weapon) {
     // Wrapper IDs may change between ticks. Only stable weapon fields trigger a map read.
     const identity = "blade=" + blade + paths + " slot=" + field(() => weapon.actor.Slot.TagName)
         + " index=" + field(() => fmt(weapon.actor.WeaponDisplayIndex))
-        + " frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " fire=" + flag(fire);
+        + " frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " fire=" + flag(fire) + " bleed=" + flag(bleed);
     const changed = state.vfx.modifierKey !== identity || state.vfx.buffApplied;
     const phase = auditPhase(identity);
     if (changed || state.vfx.recheck || phase) {
@@ -1307,8 +1311,10 @@ function noteWeapon(pawn, blade, weapon) {
 
 function syncParticles(pawn, asc, blade, group) {
     const wanted = { flame: weaponFire.enabled(blade), frost, lightning: elec, burning: chaos };
+    // Combat effects (bleed has no look) also need noteWeapon; appearance stays controlled by wanted.
+    const buffWanted = weaponEffects.some(effect => effect.enabled(blade));
     let mesh, secondMesh, flashActor = group?.target;
-    if (blade && Object.values(wanted).some(Boolean)) {
+    if (blade && (Object.values(wanted).some(Boolean) || buffWanted)) {
         let weapon;
         try {
             if (group && group.actors) {
@@ -1436,7 +1442,7 @@ function effectCount(asc, c, source = null) {
 function startRun() {
     state.fireDead = false;
     state.blind = {};
-    log("ON fire=" + flag(fire) + " frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos));
+    log("ON fire=" + flag(fire) + " frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " bleed=" + flag(bleed));
 }
 
 // switch off: everything of ours comes off; states already on an enemy run out by themselves
@@ -1531,7 +1537,9 @@ const weaponThunder = { name: "thunder", close: "closeThunder", enabled: () => e
     targets: ["Damage.Attack.Target.ElectrifiedAccumulation", "Damage.Attack.Target.LightningDamage"], value: 0.5 };
 const weaponFire = { name: "fire", close: "closeWeaponFire", enabled: blade => fire && blade && blade !== "CHIREN",
     targets: ["Damage.Attack.Target.FireDamage"], value: Math.fround(0.3) };
-const weaponEffects = [weaponThunder, weaponFire];
+const weaponBleed = { name: "bleed", close: "closeWeaponBleed", enabled: () => bleed,
+    targets: ["Damage.Attack.Target.BleedAccumulation"], value: 0.5 };
+const weaponEffects = [weaponThunder, weaponFire, weaponBleed];
 
 function weaponLog(effect, text) {
     log("WEAPON_" + effect.name.toUpperCase() + " ticks=" + ticks + " " + text);
@@ -1696,7 +1704,8 @@ function syncWeaponBuff(effect, pawn, blade, { actor: target, partner }, identit
         diagnose("weapon-" + effect.name);
         w.attempted = true;
         weaponLog(effect, "add blade=" + blade + " source=" + (source.actor
-            ? activeBladeId(other.weapon) + " key=" + source.key : thunder ? "constructed x0.5" : "FireDamage x0.3")
+            ? activeBladeId(other.weapon) + " key=" + source.key
+            : effect === weaponFire ? "FireDamage x0.3" : effect === weaponBleed ? "BleedAccumulation x" + effect.value : "constructed x0.5")
             + " class=" + target.GetClass().GetName() + " path=" + field(() => KSL.GetPathName(target)));
         const id = target.AddWeaponBuffWithNiagaraComponents(empty, modifiers, LONG_SECONDS);
         weaponLog(effect, "returned id=" + id);
@@ -1711,7 +1720,8 @@ function syncWeaponBuff(effect, pawn, blade, { actor: target, partner }, identit
         effect.owned = { pawn, asc, blade, target, partner, donor: source.actor, id, added: JSON.stringify(added), start: now };
         state[effect.close] = reason => reviewWeaponBuff(effect, reason);
         state.vfx.recheck = true;
-        weaponLog(effect, "active blade=" + blade + " id=" + id);
+        weaponLog(effect, "active blade=" + blade + " id=" + id
+            + (effect === weaponBleed ? " ironBuff=" + sampleTag(asc, "Iron.Buff") + " bloodSaw=" + sampleTag(asc, "JigSaw.BloodSaw") : ""));
     }
     catch (e) {
         w.first = undefined;
@@ -1798,7 +1808,7 @@ function tick() {
     }
     const now = Date.now();
     const status = "stage=" + stage + " on=" + flag(on) + " frost=" + flag(frost)
-        + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " fire=" + flag(fire) + " settings=" + settingsResult
+        + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " fire=" + flag(fire) + " bleed=" + flag(bleed) + " settings=" + settingsResult
         + " player=" + check.player + " asc=" + check.asc + " blade=" + check.blade + " enemies=" + check.enemies;
     if (status !== lastCheck || Math.abs(now - lastCheckAt) >= 30000) {
         log("CHECK time=" + now + " ticks=" + ticks + " " + status);
@@ -1844,9 +1854,11 @@ if (previousThunder)
     weaponLog(weaponThunder, previousThunder);
 if (previousFire)
     weaponLog(weaponFire, previousFire);
+if (previousBleed)
+    weaponLog(weaponBleed, previousBleed);
 readSettings();
 state.timer = setInterval(tick, TICK_MS);
-log("started, ElementStatus=" + flag(on) + ", fire=" + flag(fire) + ", frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos));
+log("started, ElementStatus=" + flag(on) + ", fire=" + flag(fire) + ", frost=" + flag(frost) + " elec=" + flag(elec) + " chaos=" + flag(chaos) + " bleed=" + flag(bleed));
 
 (globalThis.PBZModsMenu ||= []).push({
     id: "ChiRenElementStatus", file: FILE,
@@ -1886,6 +1898,13 @@ log("started, ElementStatus=" + flag(on) + ", fire=" + flag(fire) + ", frost=" +
             help: { en: "Keeps ChiRen’s fire state active. Other weapons get a silent flame and 0.3 × element as fire damage. The game handles ignition.",
                 "zh-Hans": "保持炽刃的原版火焰状态。其他武器附带静音火焰，尝试增加 0.3 倍元素值的火伤。点燃由游戏判定。",
                 "zh-Hant": "保持熾刃的原版火焰狀態。其他武器附帶靜音火焰，嘗試增加 0.3 倍元素值的火傷。點燃由遊戲判定。" }
+        },
+        {
+            key: "Bleed", type: "toggle", default: true, missing: true,
+            label: { en: "Bleed", "zh-Hans": "流血", "zh-Hant": "流血" },
+            help: { en: "Adds extra bleed buildup from element with every enabled weapon. The game handles bleed damage. No blade look.",
+                "zh-Hans": "每把启用的武器按元素值额外增加流血累积。流血伤害由游戏判定。没有刀身外观。",
+                "zh-Hant": "每把啟用的武器按元素值額外增加流血累積。流血傷害由遊戲判定。沒有刀身外觀。" }
         },
         ...mainWeapons.map(({ id, key, label }) => ({
             key, label, type: "toggle", default: true, missing: true,
