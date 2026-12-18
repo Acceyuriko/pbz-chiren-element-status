@@ -337,7 +337,11 @@ function noteEnemies(pawn, playerAsc, blade) {
                 + buffs
                 + " frozenTag=" + sampleTag(asc, FROZEN_TAG) + " frozen=" + sampleCount(asc, FROST_MOB)
                 + (weaponThunder.owned ? " thunderKey=" + weaponThunder.owned.id : "")
-                + (weaponBleed.owned ? " bleedKey=" + weaponBleed.owned.id : "");
+                + (weaponBleed.owned ? " bleedKey=" + weaponBleed.owned.id : "")
+                + " bloodburst=" + read("BloodBurst_Accumulation")
+                + " bleedAmp=" + read("Amplification_Bleed")
+                + " bleedTaken=" + read("TakenReductionMultiplier_BleedAccumulation")
+                + " burstTaken=" + read("TakenReductionMultiplier_BloodBurstAccumulation");
             samples[path] = data;
             if (state.samples[path] !== data) {
                 if (!context)
@@ -732,21 +736,63 @@ function syncFireGe(asc, want) {
         lightFire(asc, c);
 }
 
-// The fire state carries two Niagara systems. LongChange is the one that pulses red every few seconds;
-// the main fire is left alone. Deactivate is used instead of destroy so the effect can still clean up its own parts.
+// The fire state is a weapon buff: its Niagara systems live in the buff entries (WeaponBuffs.Buffs), not in the
+// actor's own component list. The map is read at most once a second, from the buff object already held when a cache
+// exists and otherwise from the weapon. It is never read every frame.
+// LongChange is the one that pulses red every few seconds; the main fire is left alone.
+// Deactivate is used instead of destroy so the effect can still clean up its own parts.
+function partPath(part) {
+    const asset = typeof part.GetAsset === "function" ? part.GetAsset() : part.Asset;
+    return asset ? KSL.GetPathName(asset) : String(part.GetName());
+}
+
+const FLASH_MS = 1000;
+
+function flashParts(buffs) {
+    const parts = [];
+    visitWeaponMap(buffs.Buffs, (key, buff) => {
+        const list = buff.NiagaraComponents;
+        for (let i = 0; list && i < list.Num(); i++) {
+            const part = list.Get(i);
+            if (field(() => partPath(part)).includes("LongChange"))
+                parts.push(part);
+        }
+    });
+    return parts;
+}
+
 function stopFireFlash(actor) {
-    if (!oldObjectValid(actor)) return;
-    if (!actor || !UE.NiagaraComponent || typeof UE.NiagaraComponent.StaticClass !== "function")
-        return;
+    if (!actor || !oldObjectValid(actor)) return;
+    const path = field(() => KSL.GetPathName(actor));
+    let cached = state.vfx.flash;
+    if (cached && cached.path !== path)
+        cached = state.vfx.flash = undefined;
+    // The carrying buff can change with no new sample: it may appear a frame late, be re-applied, or be removed
+    // with RemoveWeaponBuff(id, false), which leaves the old Niagara objects valid. Normal fire alone creates no
+    // sample, so without a cache the weapon itself is read, still at most once a second.
+    const now = Date.now();
+    if (now - ((cached ? cached.readAt : state.vfx.flashReadAt) || 0) >= FLASH_MS) {
+        if (cached)
+            cached.readAt = now;
+        else
+            state.vfx.flashReadAt = now;
+        try {
+            const buffs = cached ? cached.buffs : actor.WeaponBuffs;
+            const parts = flashParts(buffs);
+            if (cached)
+                cached.parts = parts;
+            else
+                cached = state.vfx.flash = { path, buffs, parts, readAt: now };
+        }
+        catch (e) { say("fireFlash", "buffs failed: " + e); }
+    }
+    if (!cached) return;
     const names = [];
     let stopped = 0;
-    const comps = actor.K2_GetComponentsByClass(UE.NiagaraComponent.StaticClass());
-    for (let i = 0; i < comps.Num(); i++) {
-        const part = comps.Get(i);
+    for (const part of cached.parts) {
         if (!part || !oldObjectValid(part))
             continue;
-        const asset = typeof part.GetAsset === "function" ? part.GetAsset() : part.Asset;
-        const name = asset ? KSL.GetPathName(asset) : String(part.GetName());
+        const name = field(() => partPath(part));
         names.push(name.split(".").pop());
         if (name.includes("LongChange") && typeof part.Deactivate === "function") {
             part.Deactivate();
@@ -1005,28 +1051,40 @@ function weaponModifiers(actor, snapshot) {
                     rows.push("?");
                     continue;
                 }
-                const list = map.Get(key).Modifiers.Modifiers;
-                const size = list.Num();
-                if (!Number.isInteger(size) || size < 0) {
-                    rows.push("?");
-                    continue;
+                const buff = map.Get(key);
+                try {
+                    const list = buff.Modifiers.Modifiers;
+                    const size = list.Num();
+                    if (!Number.isInteger(size) || size < 0)
+                        rows.push("?");
+                    for (let j = 0; Number.isInteger(size) && j < size; j++) {
+                        let m;
+                        try { m = list.Get(j); }
+                        catch (e) { rows.push("?"); continue; }
+                        const attack = field(() => m.AttackTag.TagName);
+                        rows.push([attack, field(() => m.OriginAttackTag.TagName),
+                            field(() => fmt(m.ModifyType)), field(() => fmt(m.Value))]);
+                        if (attack === "Damage.Attack.Target.LightningDamage" || attack === "Damage.Attack.Target.ElectrifiedAccumulation")
+                            snapshot.lightning.push(attack + " key=" + key + " handle=" + field(() => fmt(m.Handle)));
+                    }
                 }
-                for (let j = 0; j < size; j++) {
-                    let m;
-                    try { m = list.Get(j); }
-                    catch (e) { rows.push("?"); continue; }
-                    const attack = field(() => m.AttackTag.TagName);
-                    rows.push([attack, field(() => m.OriginAttackTag.TagName),
-                        field(() => fmt(m.ModifyType)), field(() => fmt(m.Value))]);
-                    if (attack === "Damage.Attack.Target.LightningDamage" || attack === "Damage.Attack.Target.ElectrifiedAccumulation")
-                        snapshot.lightning.push(attack + " key=" + key + " handle=" + field(() => fmt(m.Handle)));
+                catch (e) { rows.push("?"); }
+                // The flash list must not depend on the modifier list being readable.
+                try {
+                    const parts = buff.NiagaraComponents;
+                    for (let j = 0; parts && j < parts.Num(); j++) {
+                        const part = parts.Get(j);
+                        if (field(() => partPath(part)).includes("LongChange"))
+                            snapshot.flash.push(part);
+                    }
                 }
+                catch (e) { snapshot.flashOk = false; }
             }
-            catch (e) { rows.push("?"); }
+            catch (e) { snapshot.flashOk = false; rows.push("?"); }
         }
         return rows;
     }
-    catch (e) { return undefined; }
+    catch (e) { snapshot.flashOk = false; return undefined; }
 }
 
 const elements = {
@@ -1166,7 +1224,7 @@ function checkModifiers(phase, status) {
 }
 
 function weaponSnapshot(actor) {
-    const snapshot = { lightning: [] };
+    const snapshot = { lightning: [], flash: [], flashOk: true };
     const rows = weaponModifiers(actor, snapshot);
     snapshot.rows = rows;
     snapshot.values = rows ? "[" + rows.map(row => row === "?" ? row : row.join("/")).sort().join(", ") + "]" : "?";
@@ -1289,6 +1347,9 @@ function noteWeapon(pawn, blade, weapon) {
     const phase = auditPhase(identity);
     if (changed || state.vfx.recheck || phase) {
         const snapshot = weaponSnapshot(weapon.actor);
+        // A failed or partial read must not replace a cache that still works.
+        if (snapshot.rows && snapshot.flashOk)
+            state.vfx.flash = { path: field(() => KSL.GetPathName(weapon.actor)), buffs: snapshot.buffs, parts: snapshot.flash, readAt: 0 };
         const partner = phase && weapon.partner && weaponSnapshot(weapon.partner);
         const status = phase && modifierStatus(partner
             ? snapshot.rows && partner.rows && snapshot.rows.concat(partner.rows) : snapshot.rows);
@@ -1313,8 +1374,9 @@ function syncParticles(pawn, asc, blade, group) {
     const wanted = { flame: weaponFire.enabled(blade), frost, lightning: elec, burning: chaos };
     // Combat effects (bleed has no look) also need noteWeapon; appearance stays controlled by wanted.
     const buffWanted = weaponEffects.some(effect => effect.enabled(blade));
+    const sampled = blade && (Object.values(wanted).some(Boolean) || buffWanted);
     let mesh, secondMesh, flashActor = group?.target;
-    if (blade && (Object.values(wanted).some(Boolean) || buffWanted)) {
+    if (sampled) {
         let weapon;
         try {
             if (group && group.actors) {
@@ -1345,8 +1407,18 @@ function syncParticles(pawn, asc, blade, group) {
         state.vfx.weapon = undefined;
         state.vfx.modifierKey = undefined;
     }
-    if (fire && blade === "CHIREN")
-        stopFireFlash(flashActor);
+    if (fire && blade === "CHIREN") {
+        let flash = flashActor;
+        // A build without the weapons component gives no blade actor. Find it with the same one-second limit as
+        // the buff read inside stopFireFlash.
+        const now = Date.now();
+        if (!flash && !sampled && now - (state.vfx.flashActorAt || 0) >= FLASH_MS) {
+            state.vfx.flashActorAt = now;
+            const weapon = weaponMesh(pawn, blade);
+            flash = weapon && weapon.actor;
+        }
+        stopFireFlash(flash);
+    }
     for (const second of [false, true]) {
         const parent = second ? secondMesh : mesh;
         for (const key in layers) {
